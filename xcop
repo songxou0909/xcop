@@ -129,9 +129,6 @@ qt_app = None
 splash = None
 
 if __name__ == "__main__":
-    from PyQt6.QtCore import qInstallMessageHandler
-    qInstallMessageHandler(lambda mode, context, message: None)
-    
     qt_app = QApplication(sys.argv)
     splash_pixmap = create_splash_pixmap()
     splash = QSplashScreen(splash_pixmap, Qt.WindowType.WindowStaysOnTopHint)
@@ -2468,8 +2465,6 @@ def open_input_window_building():
     build_input_folder_entry.editingFinished.connect(build_refresh_model_options)
     build_model_combo.currentTextChanged.connect(build_check_custom_model)
 
-    QTimer.singleShot(0, build_refresh_model_options)
-    
     def build_set_saved_model():
         if last_inputs and len(last_inputs) > 2:
             model_name = last_inputs[2]
@@ -2479,7 +2474,6 @@ def open_input_window_building():
             else:
                 build_model_combo.setCurrentText("Custom")
                 build_custom_model_entry.setText(model_name)
-    QTimer.singleShot(50, build_set_saved_model)
 
     def get_build_command(partition="cpu"):
         global last_inputs
@@ -2562,7 +2556,7 @@ def open_input_window_building():
             show_error_message(err)
             return
         if 'app' in globals() and app:
-            app.output_text.setText(sentence)
+            app.output_text.setPlainText(sentence)
         close_toplevel_windows()
         
     def toggle_build_inputs(disable: bool):
@@ -2581,6 +2575,21 @@ def open_input_window_building():
                 entry.setEnabled(not disable)
                 entry.setStyleSheet(disabled_style if disable else normal_style)
         
+    def start_job_polling(button, callback):
+        # A queued rescale still needs the panel's inputs after Submit closes it.
+        timer = QTimer(QApplication.instance())
+        timer.model_window = input_window
+        timer.timeout.connect(callback)
+        timer.start(1000)
+        button.timer = timer
+
+    def stop_job_polling(button):
+        timer = getattr(button, 'timer', None)
+        if timer is not None:
+            timer.stop()
+            timer.deleteLater()
+            button.timer = None
+
     def execute_build(*, force_partition=False):
         # Check if we are in "Cancel" mode
         if hasattr(btn_build_execute, 'process') and btn_build_execute.process is not None:
@@ -2602,8 +2611,7 @@ def open_input_window_building():
             btn_build_execute.setStyleSheet("background-color: #98c379; color: #1e1e1e; font-weight: bold;")
             btn_build_execute.process = None
             toggle_build_inputs(False) # Restore inputs
-            if hasattr(btn_build_execute, 'timer'):
-                btn_build_execute.timer.stop()
+            stop_job_polling(btn_build_execute)
                 
             # Cancel any scheduled rescale
             if getattr(btn_rescale_execute, 'is_scheduled', False):
@@ -2655,7 +2663,7 @@ def open_input_window_building():
                     btn_build_execute.setText("Execute")
                     btn_build_execute.setStyleSheet("background-color: #98c379; color: #1e1e1e; font-weight: bold;")
                     btn_build_execute.process = None
-                    btn_build_execute.timer.stop()
+                    stop_job_polling(btn_build_execute)
                     toggle_build_inputs(False) # Restore inputs
                     
                     # Refresh the rescale combo to detect newly created model folders
@@ -2672,9 +2680,7 @@ def open_input_window_building():
                         btn_rescale_execute.is_scheduled = False
                         execute_rescale()
                         
-            btn_build_execute.timer = QTimer()
-            btn_build_execute.timer.timeout.connect(check_finished)
-            btn_build_execute.timer.start(1000)
+            start_job_polling(btn_build_execute, check_finished)
             
         except Exception as e:
             show_error_message(f"Error executing command: {str(e)}")
@@ -2752,6 +2758,17 @@ def open_input_window_building():
             self.img_titles = {self.ax1: "rec.spi", self.ax2: "before_reproject.spi", self.ax3: "after_reproject.spi"}
             self.fig.canvas.mpl_connect('button_press_event', self.on_click)
             self._zoom_windows = []
+            self.refresh_timer = QTimer(self)
+            self.refresh_timer.setSingleShot(True)
+            self.refresh_timer.timeout.connect(self.load_images)
+
+        def showEvent(self, event):
+            super().showEvent(event)
+            self.refresh_timer.start(100)
+
+        def hideEvent(self, event):
+            self.refresh_timer.stop()
+            super().hideEvent(event)
 
         def update_layout(self, w_canvas=None, h_canvas=None):
             if w_canvas is None or h_canvas is None:
@@ -2934,6 +2951,9 @@ def open_input_window_building():
             self._zoom_windows.append(zoom_win) # Keep reference alive
         
         def load_images(self):
+            if not self.isVisible():
+                return
+            self.refresh_timer.start(2000)
             # --- NEW: Track iterations via mtime of rec.spi ---
             try:
                 current_mtime = os.path.getmtime("rec.spi")
@@ -3016,14 +3036,6 @@ def open_input_window_building():
     
     # Connect label to canvas
     spi_canvas.dim_label = spi_dim_label
-
-    # Auto-refresh timer for SPI images (every 2 seconds)
-    input_window.spi_timer = QTimer(input_window)
-    input_window.spi_timer.timeout.connect(spi_canvas.load_images)
-    input_window.spi_timer.start(2000)
-    
-    # Initial load
-    QTimer.singleShot(100, spi_canvas.load_images)
 
     # === RIGHT BOTTOM: Rescale Final Initial Model ===
     rescale_group = QGroupBox("Rescale Final Initial Model")
@@ -3119,14 +3131,11 @@ def open_input_window_building():
     rescale_input_folder_entry.editingFinished.connect(rescale_on_folder_focus_out)
     rescale_input_folder_entry.textChanged.connect(rescale_refresh_model_options)
 
-    QTimer.singleShot(0, rescale_refresh_model_options)
-    
     def rescale_set_saved_model():
         if last_inputs and len(last_inputs) > 2:
             model_name = last_inputs[2]
             idx = rescale_model_combo.findText(model_name)
             if idx >= 0: rescale_model_combo.setCurrentIndex(idx)
-    QTimer.singleShot(50, rescale_set_saved_model)
 
     # --- SYNC LOGIC BETWEEN BUILD AND RESCALE PANELS ---
     def sync_rescale_input_folder(text):
@@ -3231,7 +3240,7 @@ def open_input_window_building():
             show_error_message(err)
             return
         if 'app' in globals() and app:
-            app.output_text.setText(sentence)
+            app.output_text.setPlainText(sentence)
         close_toplevel_windows()
         
     def execute_rescale():
@@ -3279,11 +3288,9 @@ def open_input_window_building():
                     btn_rescale_execute.setText("Execute")
                     btn_rescale_execute.setStyleSheet("background-color: #98c379; color: #1e1e1e; font-weight: bold;")
                     btn_rescale_execute.process = None
-                    btn_rescale_execute.timer.stop()
+                    stop_job_polling(btn_rescale_execute)
                     
-            btn_rescale_execute.timer = QTimer()
-            btn_rescale_execute.timer.timeout.connect(check_finished_rescale)
-            btn_rescale_execute.timer.start(1000)
+            start_job_polling(btn_rescale_execute, check_finished_rescale)
             
         except Exception as e:
             show_error_message(f"Error executing command: {str(e)}")
@@ -3301,6 +3308,10 @@ def open_input_window_building():
     rescale_btn_layout.addWidget(btn_rescale_execute)
     rescale_layout.addLayout(rescale_btn_layout, len(labels_rescale), 0, 1, 3)
 
+    build_refresh_model_options()
+    rescale_refresh_model_options()
+    build_set_saved_model()
+    rescale_set_saved_model()
     input_window.show()
 
 
