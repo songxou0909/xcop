@@ -10,7 +10,7 @@
         "software_versions"
       ],
       "executable": true,
-      "sha256": "ae29e1e8821c414992e53f69a27bd6310faaf8ae54bb5842c6811d75abdf83e8"
+      "sha256": "938ba2a1aab154ad8e897a80888356913d20cdf83302ed30d92770b055024ef8"
     },
     {
       "path": "xcop_savings/2d_class_planner.py",
