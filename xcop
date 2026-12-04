@@ -142,7 +142,10 @@ import os
 import json
 import re
 import shlex
+import tempfile
 from datetime import datetime
+from itertools import takewhile
+from pathlib import Path
 import subprocess
 import threading
 import shutil
@@ -2352,6 +2355,92 @@ def open_xmipp():
 
     win.show()
 
+
+def parse_select_job_numbers(text):
+    """Return unique RELION job numbers in a stable order for the joined filename."""
+    parts = [part.strip() for part in text.split(",")]
+    if not all(re.fullmatch(r"[0-9]+", part) for part in parts):
+        raise ValueError("Enter Select job numbers separated by commas, for example 6,10,101.")
+    return [f"{number:03d}" for number in sorted({int(part) for part in parts})]
+
+
+def read_class_average_table(path):
+    """Read the single class loop written by RELION Select and the 2D class planner."""
+    with path.open(encoding="utf-8-sig") as star:
+        header = []
+        for line in star:
+            header.append(line.rstrip())
+            if line.strip() == "loop_":
+                break
+        else:
+            raise ValueError(f"No class-average loop in {path}.")
+        if not any(line.lstrip().startswith("data_") for line in header):
+            raise ValueError(f"No STAR data block in {path}.")
+
+        columns, rows = [], []
+        for line in star:
+            text = line.strip()
+            if not text or text.startswith("#"):
+                continue
+            if text.startswith("_") and not rows:
+                columns.append(text.split()[0])
+                continue
+            if text.startswith(("data_", "loop_", "stop_", "_")):
+                raise ValueError(f"Expected a single class-average table in {path}.")
+
+            # Keep quoted image paths intact. A # within a filename is part of the value.
+            lexer = shlex.shlex(text, posix=False)
+            lexer.whitespace_split = True
+            lexer.commenters = ""
+            try:
+                fields = list(takewhile(lambda value: not value.startswith("#"), lexer))
+            except ValueError as exc:
+                raise ValueError(f"Invalid class-average row in {path}: {exc}") from exc
+            if len(fields) != len(columns):
+                raise ValueError(f"Expected {len(columns)} columns in {path}, found {len(fields)}:\n{text}")
+            rows.append((line.rstrip(), fields))
+
+    if "_rlnReferenceImage" not in columns or len(set(columns)) != len(columns):
+        raise ValueError(f"Invalid class-average columns in {path}.")
+    if not rows:
+        raise ValueError(f"No selected class averages in {path}.")
+    return header, columns, rows
+
+
+def prepare_initial_model_input(jobs, model_dir):
+    """Prepare the model directory and return the STAR path to pass to RELION."""
+    sources = [Path("Select") / f"job{job}" / "class_averages.star" for job in jobs]
+    model_dir.mkdir(parents=True, exist_ok=True)
+    if len(sources) == 1:
+        return sources[0]
+
+    destination = model_dir / f"class_averages_{'_'.join(jobs)}.star"
+    temp = tempfile.NamedTemporaryFile(mode="w", dir=model_dir, suffix=".tmp",
+                                       encoding="utf-8", newline="\n", delete=False)
+    try:
+        with temp as joined:
+            columns = None
+            for source in sources:
+                header, labels, rows = read_class_average_table(source)
+                if columns is None:
+                    columns = labels
+                    joined.write("\n".join(header) + "\n")
+                    for index, label in enumerate(columns, 1):
+                        joined.write(f"{label} #{index}\n")
+                elif set(labels) != set(columns):
+                    raise ValueError(f"Class-average columns differ between {sources[0]} and {source}.")
+
+                order = [labels.index(label) for label in columns]
+                for row, fields in rows:
+                    if labels != columns:
+                        row = " ".join(fields[i] for i in order)
+                    joined.write(row + "\n")
+        os.replace(temp.name, destination)
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
+    return destination
+
+
 # Function to open a new window for "Build Initial Model" inputs
 def open_input_window_building():
     import numpy as np
@@ -2380,7 +2469,7 @@ def open_input_window_building():
     main_layout.addWidget(left_panel, stretch=1)
 
     labels_build = [
-        "Number of Classes:", "Job Number:", "Model Name:", "Run Number:",
+        "Number of Classes:", "Select Job Numbers:", "Model Name:", "Run Number:",
         "Initial Model Directory:", "Pixel Size (angpix):", "Mask Diameter:",
         "Max Resolution:", "Crossover Distance:", "Search angle:",
         "Step angle:", "Iteration (default is 10):", "Order of symmetry:"
@@ -2419,6 +2508,9 @@ def open_input_window_building():
 
         else:
             entry = QLineEdit()
+            if label_text == "Select Job Numbers:":
+                entry.setPlaceholderText("e.g. 6,10,101")
+                entry.setToolTip("Separate jobs with commas. 6,10,101 reads job006, job010 and job101 under Select.")
             if last_inputs and i < len(last_inputs) and last_inputs[i]:
                 entry.setText(last_inputs[i])
             elif label_text == "Search angle:":
@@ -2489,22 +2581,7 @@ def open_input_window_building():
                         model_name = cust.text().strip()
                         if not model_name:
                             return None, "Please enter a custom Model Name."
-                    
-                    input_folder = entries_build[4].text().strip() or "iniModel"
-                    input_folder_path = os.path.abspath(input_folder)
-                    
-                    try:
-                        if not os.path.isdir(input_folder_path):
-                            os.makedirs(input_folder_path, exist_ok=True)
-                        
-                        model_path = os.path.join(input_folder, model_name)
-                        if not os.path.isdir(model_path):
-                            os.makedirs(model_path, exist_ok=True)
-                    except Exception as e:
-                        return None, f"File system error:\n{e}"
-
                     params[i] = model_name
-                    params[4] = input_folder
                 else:
                     params[i] = ""
             else:
@@ -2514,22 +2591,29 @@ def open_input_window_building():
         if not params[3] or params[3].startswith("param"):
             params[3] = "1"
 
-        if params[1].isdigit():
-            params[1] = params[1].zfill(3)
-
-        last_inputs = params.copy()
-        save_last_inputs()
-
         try:
             run_num = int(params[3])
             cpu_count = str(int(params[0]) + 1) if params[0].isdigit() else "1"
         except ValueError:
             return None, "Number of Classes and Run Number must be integers."
 
+        params[4] = params[4] or "iniModel"
+        model_dir = Path(params[4]) / params[2]
+        try:
+            jobs = parse_select_job_numbers(params[1])
+            input_star = prepare_initial_model_input(jobs, model_dir)
+        except (OSError, ValueError) as exc:
+            return None, str(exc)
+
+        params[1] = ",".join(jobs)
+        last_inputs = params.copy()
+        save_last_inputs()
+
+        output_prefix = model_dir / f"run{params[3]}"
         base_sentence = (
             f"module load {RELION_VER} && srun -p {shlex.quote(partition)} -c {cpu_count} relion_helix_inimodel2d "
-            f"--i Select/job{params[1]}/class_averages.star "
-            f"--o {params[4]}/{params[2]}/run{params[3]} --angpix {params[5]} "
+            f"--i {shlex.quote(input_star.as_posix())} "
+            f"--o {shlex.quote(output_prefix.as_posix())} --angpix {params[5]} "
             f"--mask_diameter {params[6]} --search_angle {params[9]} --step_angle {params[10]} "
             f"--search_shift 10 --j {params[0]} --maxres {params[7]} "
             f"--crossover_distance {params[8]}"
@@ -2537,7 +2621,8 @@ def open_input_window_building():
 
         sentence = base_sentence
         if run_num > 1:
-            sentence += f" --iniref {params[4]}/{params[2]}/run{run_num - 1}_class001_rec2d.spi"
+            previous_ref = model_dir / f"run{run_num - 1}_class001_rec2d.spi"
+            sentence += f" --iniref {shlex.quote(previous_ref.as_posix())}"
         if run_num not in [2, 3]:
             sentence += " --smear 2"
         if params[11]:
