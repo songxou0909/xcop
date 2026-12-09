@@ -123,8 +123,8 @@ def _parse_relion_root_star(root_dir: str):
                         src_str = parts[0]
                         dst_str = parts[1]
 
-                        src_match = re.search(r'job(\d{3,})', src_str)
-                        dst_match = re.search(r'job(\d{3,})', dst_str)
+                        src_match = JOB_PATTERN.search(src_str)
+                        dst_match = JOB_PATTERN.search(dst_str)
 
                         if src_match and dst_match:
                             parent_job = src_match.group(1)
@@ -438,7 +438,7 @@ class StickyNoteItem(QGraphicsObject):
 class NodeData:
     def __init__(self, job_num, event_type, alias, x, y, notes="", id=None):
         self.id = id if id else str(uuid.uuid4())
-        self.job_num = job_num
+        self.job_num = str(job_num).zfill(3)
         self.event_type = event_type
         self.alias = alias
         self.x = float(x)
@@ -508,10 +508,10 @@ class NodeDialog(QDialog):
 
     def accept_data(self):
         job = self.job_edit.text().strip()
-        if not job:
-            QMessageBox.critical(self, "Error", "Job number required")
+        if not job.isdecimal():
+            QMessageBox.critical(self, "Error", "Enter a job number such as 7 or 1000.")
             return
-        self.result = (job, self.type_combo.currentText(), self.alias_edit.text().strip())
+        self.result = (job.zfill(3), self.type_combo.currentText(), self.alias_edit.text().strip())
         self.accept()
 
 class LinkEditorDialog(QDialog):
@@ -987,8 +987,10 @@ class MindMapApp(QMainWindow):
         tb1_layout.addWidget(self.btn_cont_import)
             
         tb1_layout.addWidget(QPushButton("Sort", clicked=self.sort_nodes))
-        self.sort_start = QLineEdit(); self.sort_start.setFixedWidth(40)
-        self.sort_end = QLineEdit(); self.sort_end.setFixedWidth(40)
+        self.sort_start = QLineEdit()
+        self.sort_end = QLineEdit()
+        for field in (self.sort_start, self.sort_end):
+            field.setFixedWidth(field.fontMetrics().horizontalAdvance("0000") + 18)
         tb1_layout.addWidget(self.sort_start)
         tb1_layout.addWidget(QLabel("to"))
         tb1_layout.addWidget(self.sort_end)
@@ -1059,7 +1061,7 @@ class MindMapApp(QMainWindow):
         self.job_num_list = QListWidget()
         self.job_num_list.setFont(list_font)
         self.job_num_list.setFrameShape(QFrame.Shape.NoFrame)
-        self.job_num_list.setFixedWidth(40)
+        self.job_num_list.setFixedWidth(max(40, fm.horizontalAdvance("0000") + 12))
         self.job_num_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.job_num_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.job_num_list.setGridSize(QSize(0, row_height)) 
@@ -1530,7 +1532,7 @@ class MindMapApp(QMainWindow):
             path = os.path.join(root, folder)
             if not os.path.isdir(path): continue
             for entry in os.listdir(path):
-                if entry.startswith("job") and os.path.isdir(os.path.join(path, entry)):
+                if entry.startswith("job") and entry[3:].isdecimal() and os.path.isdir(os.path.join(path, entry)):
                     jn = entry[3:]
                     folder_of[jn] = folder
                     
@@ -1568,7 +1570,7 @@ class MindMapApp(QMainWindow):
 
     def find_isolated(self, edges, has_note):
         srcs = {s for s, _ in edges}
-        return sorted(list(has_note - srcs))
+        return sorted(has_note - srcs, key=int)
 
     def graph_to_state(self, edges, isolated, folder_of, alias_of=None, preserve_existing=False):
         alias_of = alias_of or {}
@@ -1700,6 +1702,23 @@ class MindMapApp(QMainWindow):
     def sort_nodes(self):
         if not self.nodes: return
 
+        # Compare numeric IDs so ranges spanning job999 and job1000 stay inclusive.
+        start = self.sort_start.text().strip()
+        end = self.sort_end.text().strip()
+        target_jobs = self.nodes.keys()
+        if start or end:
+            try:
+                first, last = sorted((int(start), int(end)))
+            except ValueError:
+                QMessageBox.critical(self, "Error", "Enter both start and end job numbers.")
+                return
+            target_jobs = [
+                nid for nid, node in self.nodes.items()
+                if first <= int(node.job_num) <= last
+            ]
+            if not target_jobs:
+                return
+
         # ---------------------------------------------------------
         # 1. CYCLE DETECTION & RESOLUTION
         # ---------------------------------------------------------
@@ -1791,32 +1810,7 @@ class MindMapApp(QMainWindow):
         # 2. STANDARD SORTING LOGIC
         # ---------------------------------------------------------
         
-        # 1. Parse Inputs
-        start_str = self.sort_start.text().strip()
-        end_str   = self.sort_end.text().strip()
-        
-        def parse(s):
-            if not s: return None
-            try: return f"{int(s):03d}"
-            except: return None
-            
-        start_job = parse(start_str)
-        end_job   = parse(end_str)
-        
-        if (start_job and not end_job) or (end_job and not start_job):
-            QMessageBox.critical(self, "Error", "Enter both start and end job numbers.")
-            return
-
-        if start_job and end_job and start_job > end_job:
-            start_job, end_job = end_job, start_job
-            
-        target_jobs = {
-            nid for nid, node in self.nodes.items()
-            if (not start_job or start_job <= node.job_num <= end_job)
-        }
-        if not target_jobs: return
-
-        # 2. Build Graph (Matches workflow_reference.py logic)
+        # Build the full graph so positions still account for jobs outside the range.
         graph = defaultdict(list)
         parents_of = defaultdict(list)
         in_degree = defaultdict(int)

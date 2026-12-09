@@ -10,7 +10,7 @@
         "software_versions"
       ],
       "executable": true,
-      "sha256": "938ba2a1aab154ad8e897a80888356913d20cdf83302ed30d92770b055024ef8"
+      "sha256": "88a480555711a1b50909fb1b471f91aeece8131ca703f84dc14ea4c56293be56"
     },
     {
       "path": "xcop_savings/2d_class_planner.py",
@@ -31,7 +31,7 @@
       "preserve": [
         "shebang"
       ],
-      "sha256": "c976d6701e9efc3532f0535cabfd18bc29d5fd80623292092d34aa79e77d2162"
+      "sha256": "20f874070b0d54019e8696be66ac6c20d48d3f750ff13a084f6d7a48f6968816"
     },
     {
       "path": "xcop_savings/AutoJPG/AutoJPG.py",
@@ -74,7 +74,7 @@
       "preserve": [
         "shebang"
       ],
-      "sha256": "52ee828b3b1acef726af379dab0e8a9be64935aa4ae2d3b43a4d6433ea617af8"
+      "sha256": "c2fccfd782dcad9ef796a97f840b695fb11f3558e0fd1e69727a046f936bde4a"
     },
     {
       "path": "xcop_savings/scheduler.py",
@@ -95,7 +95,7 @@
       "preserve": [
         "shebang"
       ],
-      "sha256": "84d82d2edc587545d41c3d7056a7d5d6b4fc8bb27872ea1f77af49aceae64fca"
+      "sha256": "eb5873772a12cdf4185a21744dfd993de72f00cf2480ffd1e677805a7fa883da"
     },
     {
       "path": "xcop_savings/xrfd.py",

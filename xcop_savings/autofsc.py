@@ -864,6 +864,7 @@ class HoverImageLabel(QLabel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.full_pixmap = None
+        self.preview_worker = None
         self.setMouseTracking(True)
         self._popup = QLabel(self, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
         self._popup.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -879,6 +880,7 @@ class HoverImageLabel(QLabel):
     def clear_image(self):
         self.clear()
         self.full_pixmap = None
+        self.preview_worker = None
         self._popup.hide()
 
     def enterEvent(self, event):
@@ -912,11 +914,16 @@ class BaseAutoApp(QMainWindow):
         self._preview_threads = [t for t in self._preview_threads if t.isRunning()]
         
         worker = PreviewWorker(mrc_path, preview_label)
+        preview_label.preview_worker = worker
         worker.result_ready.connect(self._on_preview_ready)
         self._preview_threads.append(worker)
         worker.start()
 
     def _on_preview_ready(self, img_uint8, preview_label):
+        # A preview for job100 may finish after the user has typed job1000.
+        if preview_label.preview_worker is None or self.sender() is not preview_label.preview_worker:
+            return
+        preview_label.preview_worker = None
         if img_uint8 is None: return
         from PyQt6.QtGui import QImage, QPixmap
         from PyQt6.QtCore import Qt
@@ -1144,7 +1151,9 @@ class RelionAutoApp(BaseAutoApp):
         
         def browse_star_file():
             path, _ = QFileDialog.getOpenFileName(self, "Select postprocess.star", os.getcwd(), "STAR Files (*.star);;All Files (*)")
-            if path: self.black_star_entry.setText(path)
+            if path:
+                self.black_star_entry.setText(path)
+                self.black_star_entry.setModified(True)
         self.btn_browse_black_star.clicked.connect(browse_star_file)
         
         black_grid.addWidget(self.black_star_entry, 3, 0)
@@ -1153,15 +1162,8 @@ class RelionAutoApp(BaseAutoApp):
         def toggle_black_star(checked):
             self.black_star_entry.setEnabled(checked)
             self.btn_browse_black_star.setEnabled(checked)
-            if checked and not self.black_star_entry.text().strip():
-                post_job = self.post_job_entry.text().strip().zfill(3)
-                if post_job and post_job != "000":
-                    cwd = os.getcwd()
-                    star_path = os.path.join(cwd, "PostProcess", f"job{post_job}", "postprocess.star")
-                    if not os.path.exists(star_path):
-                        star_path = os.path.join(cwd, "Postprocess", f"job{post_job}", "postprocess.star")
-                    if os.path.exists(star_path):
-                        self.black_star_entry.setText(star_path)
+            if checked:
+                self._update_black_star_path()
             self.update_section_states()
         self.rb_black_star.toggled.connect(toggle_black_star)
         
@@ -1280,11 +1282,11 @@ class RelionAutoApp(BaseAutoApp):
         super().mousePressEvent(event)
 
     def load_refine_params(self):
-        raw_num = self.refine_job_entry.text().strip()
+        job_num = self.refine_job_entry.text().strip().zfill(3)
         self.lbl_refine_alias.clear()
-        if not raw_num: return
-        job_num = raw_num.zfill(3)
-        if job_num == "000": return
+        if job_num == "000":
+            self.lbl_refine_preview.clear_image()
+            return
         
         star_path = os.path.join(os.getcwd(), "default_pipeline.star")
         if os.path.exists(star_path):
@@ -1309,11 +1311,22 @@ class RelionAutoApp(BaseAutoApp):
                     self.global_twist_entry.setText(avg.group(1)); self.global_rise_entry.setText(avg.group(2))
             except Exception as e: print(f"Error reading Refine parameters: {e}")
 
-        if job_num != "000":
-            mrc_path = os.path.join(os.getcwd(), "Refine3D", f"job{job_num}", "run_class001.mrc")
-            self.request_mrc_preview(mrc_path, self.lbl_refine_preview)
-        else:
-            self.lbl_refine_preview.clear_image()
+        mrc_path = os.path.join(os.getcwd(), "Refine3D", f"job{job_num}", "run_class001.mrc")
+        self.request_mrc_preview(mrc_path, self.lbl_refine_preview)
+
+    def _update_black_star_path(self):
+        # Follow the complete job number as it is typed, preserving manual overrides.
+        entry = self.black_star_entry
+        if entry.isModified() and entry.text().strip():
+            return
+        post_job = self.post_job_entry.text().strip().zfill(3)
+        if post_job != "000":
+            for folder in ("PostProcess", "Postprocess"):
+                path = os.path.join(os.getcwd(), folder, f"job{post_job}", "postprocess.star")
+                if os.path.isfile(path):
+                    entry.setText(path)
+                    return
+        entry.setText("")
 
     def load_post_params(self):
         raw_post_num = self.post_job_entry.text().strip()
@@ -1365,15 +1378,11 @@ class RelionAutoApp(BaseAutoApp):
             if not os.path.exists(mrc_path): # Fallback to alternate folder naming
                 mrc_path = os.path.join(os.getcwd(), "Postprocess", f"job{post_job_num}", "postprocess.mrc")
             self.request_mrc_preview(mrc_path, self.lbl_post_preview)
-            
-            if self.rb_black_star.isChecked() and not self.black_star_entry.text().strip():
-                star_path = os.path.join(os.getcwd(), "PostProcess", f"job{post_job_num}", "postprocess.star")
-                if not os.path.exists(star_path):
-                    star_path = os.path.join(os.getcwd(), "Postprocess", f"job{post_job_num}", "postprocess.star")
-                if os.path.exists(star_path):
-                    self.black_star_entry.setText(star_path)
         else:
             self.lbl_post_preview.clear_image()
+
+        if self.rb_black_star.isChecked():
+            self._update_black_star_path()
 
     def check_visualizer_availability(self):
         model_name = self.get_model_name()
