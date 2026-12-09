@@ -2052,11 +2052,9 @@ def open_invert_handedness():
 
     # 1. Auto-fill paths when Job Number changes
     def on_job_changed(text):
-        if text and text.isdigit():
-            # Pad to 3 digits if needed, though usually user types it
-            # We stick to raw input to allow flexibility, but standard is 3 digits
-            j_str = text
-            if len(text) < 3: j_str = text.zfill(3) # Optional nicety
+        text = text.strip()
+        if text.isdigit():
+            j_str = text.zfill(3)
             
             # Standard PostProcess paths
             default_in = f"PostProcess/job{j_str}/postprocess.mrc"
@@ -2510,7 +2508,7 @@ def open_input_window_building():
             entry = QLineEdit()
             if label_text == "Select Job Numbers:":
                 entry.setPlaceholderText("e.g. 6,10,101")
-                entry.setToolTip("Separate jobs with commas. 6,10,101 reads job006, job010 and job101 under Select.")
+                entry.setToolTip("Separate jobs with commas. 6,999,1000 reads job006, job999 and job1000 under Select.")
             if last_inputs and i < len(last_inputs) and last_inputs[i]:
                 entry.setText(last_inputs[i])
             elif label_text == "Search angle:":
@@ -3400,6 +3398,17 @@ def open_input_window_building():
     input_window.show()
 
 
+def _restore_job_parameters(previous):
+    """Undo a partial job match while retaining edits made since the lookup."""
+    for field, value in previous.items():
+        if isinstance(field, QLineEdit):
+            if not field.isModified():
+                field.setText(value)
+        else:
+            field.setChecked(value)
+    previous.clear()
+
+
 # Twist Calculator (Fully ported with New Formula & Styling)
 def open_twist_calculator():
     from PyQt6.QtWidgets import QCheckBox, QHBoxLayout
@@ -3522,24 +3531,24 @@ def open_twist_calculator():
     def fmt(val):
         return str(round(val, 5))
 
+    before_autofill = {}
+    check_left.clicked.connect(lambda: before_autofill.pop(check_left, None))
+    check_c21.clicked.connect(lambda: before_autofill.pop(check_c21, None))
+
     def auto_fill_from_run_out(text):
-        if not text.strip(): return
-        
+        if before_autofill:
+            _restore_job_parameters(before_autofill)
+            update_ranges()
+            result_label.clear()
+
         j_str = text.strip()
+        if not j_str:
+            return
         if j_str.isdigit():
             j_str = j_str.zfill(3)
-        
-        possible_paths = [
-            f"Refine3D/job{j_str}/run.out"
-        ]
-        
-        run_out_path = None
-        for p in possible_paths:
-            if os.path.exists(p):
-                run_out_path = p
-                break
-                
-        if not run_out_path:
+
+        run_out_path = f"Refine3D/job{j_str}/run.out"
+        if not os.path.isfile(run_out_path):
             return
             
         try:
@@ -3560,6 +3569,13 @@ def open_twist_calculator():
                             break
                             
             if found_twist and found_rise:
+                before_autofill.update({
+                    entry_twist: entry_twist.text(),
+                    entry_rise: entry_rise.text(),
+                    entry_crossover: entry_crossover.text(),
+                    check_left: check_left.isChecked(),
+                    check_c21: check_c21.isChecked(),
+                })
                 entry_twist.setText(found_twist)
                 entry_rise.setText(found_rise)
                 entry_crossover.clear() # Clear crossover so calculate() can auto-fill it
@@ -4578,25 +4594,27 @@ def open_input_window_symmetry():
 
     # Initialize a tracker so we only auto-fill once per distinct job number
     input_window._last_autofilled_job = None
+    before_autofill = {}
 
     def update_default_input_path():
         job_num = job_number_entry.text().strip()
-        if job_num.isdigit():
-            j_str = job_num.zfill(3)
-            # Define potential paths
-            guessed_pp = f"PostProcess/job{j_str}/postprocess.mrc"
-            guessed_ref = f"Refine3D/job{j_str}/run_half1_class001_unfil.mrc"
+        j_str = job_num.zfill(3) if job_num.isdigit() else ""
+        # Each keystroke can match a different job, e.g. job100 before job1000.
+        if j_str != input_window._last_autofilled_job:
+            _restore_job_parameters(before_autofill)
+            input_window._last_autofilled_job = None
 
-            # Check current text to allow overwrite if empty or if it looks like an auto-path
-            current = input_path_entry.text()
-            if not current or "PostProcess/job" in current or "Refine3D/job" in current:
-                 if os.path.isfile(guessed_pp):
-                     input_path_entry.setText(guessed_pp)
-                 elif os.path.isfile(guessed_ref):
-                     input_path_entry.setText(guessed_ref)
+        auto_path = not input_path_entry.isModified() or not input_path_entry.text().strip()
+        if j_str:
+            if auto_path:
+                candidates = (
+                    f"PostProcess/job{j_str}/postprocess.mrc",
+                    f"Refine3D/job{j_str}/run_half1_class001_unfil.mrc",
+                )
+                input_path_entry.setText(next((p for p in candidates if os.path.isfile(p)), ""))
 
             # Auto-fill Twist and Rise (Triggers once per unique job number)
-            if getattr(input_window, '_last_autofilled_job', None) != j_str:
+            if input_window._last_autofilled_job != j_str:
                 run_out_path = None
                 
                 # 1. Check note.txt if it's a PostProcess job
@@ -4628,12 +4646,16 @@ def open_input_window_symmetry():
                             
                             if matches:
                                 last_twist, last_rise = matches[-1] # [-1] forces the absolute latest iteration
+                                before_autofill[entries[2]] = entries[2].text()
+                                before_autofill[entries[3]] = entries[3].text()
                                 entries[2].setText(last_twist)
                                 entries[3].setText(last_rise)
                                 # Lock it to the current job so manual edits aren't aggressively overwritten
                                 input_window._last_autofilled_job = j_str
                     except Exception:
                         pass
+        elif auto_path:
+            input_path_entry.setText("")
 
     job_number_entry.textChanged.connect(update_default_input_path)
 
@@ -4645,6 +4667,7 @@ def open_input_window_symmetry():
         if filename:
             rel_path = os.path.relpath(filename, current_dir)
             input_path_entry.setText(rel_path)
+            input_path_entry.setModified(True)
 
     browse_btn = QPushButton("or Browse")
     browse_btn.clicked.connect(browse_input_mrc)
