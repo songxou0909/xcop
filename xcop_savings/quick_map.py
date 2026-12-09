@@ -1,6 +1,8 @@
 import sys
 import os
 import re
+from pathlib import Path
+
 import numpy as np
 import mrcfile
 from PyQt6.QtWidgets import (
@@ -155,6 +157,29 @@ class MapViewer(QGraphicsView):
         menu.addAction(action_svg)
         menu.addAction(action_pdf)
         menu.exec(event.globalPos())
+
+
+def refine3d_map_candidates(job_dir):
+    final_map = os.path.join(job_dir, "run_class001.mrc")
+    if os.path.isfile(final_map):
+        yield final_map
+
+    half_maps = []
+    for path in Path(job_dir).glob("run_it*_half[12]_class001.mrc"):
+        match = re.fullmatch(r"run_it([0-9]+)_half([12])_class001\.mrc", path.name)
+        if match and path.is_file():
+            # Newest iteration first, then half1 before half2.
+            half_maps.append((-int(match[1]), int(match[2]), str(path)))
+
+    for _, _, path in sorted(half_maps):
+        yield path
+
+
+def read_mrc_map(path):
+    with mrcfile.open(path, permissive=True) as mrc:
+        voxel_size = float(mrc.voxel_size.x)
+        return mrc.data, voxel_size if voxel_size > 0 else None
+
 
 # --- The Job Card Widget ---
 class JobCard(QFrame):
@@ -441,6 +466,8 @@ class JobCard(QFrame):
         self.load_map()
 
     def load_map(self):
+        map_data = None
+        voxel_size_mrc = None
         if hasattr(self, 'manual_filepath') and self.manual_filepath:
             mrc_path = self.manual_filepath
         else:
@@ -454,9 +481,17 @@ class JobCard(QFrame):
             cwd = os.getcwd()
             job_type = "Refine3D"
             job_dir = os.path.join(cwd, "Refine3D", f"job{job_num}")
-            mrc_path = os.path.join(job_dir, "run_class001.mrc")
-                
-            if not os.path.exists(mrc_path):
+            for mrc_path in refine3d_map_candidates(job_dir):
+                # A running job may still be writing its newest map.
+                try:
+                    data, voxel_size = read_mrc_map(mrc_path)
+                except (OSError, ValueError):
+                    continue
+                if data is not None and data.ndim == 3 and data.size:
+                    map_data, voxel_size_mrc = data, voxel_size
+                    box_size = str(map_data.shape[-1])
+                    break
+            else:
                 job_type = "PostProcess"
                 job_dir = os.path.join(cwd, "PostProcess", f"job{job_num}")
                 mrc_path = os.path.join(job_dir, "postprocess.mrc")
@@ -464,15 +499,15 @@ class JobCard(QFrame):
                     job_dir = os.path.join(cwd, "Postprocess", f"job{job_num}")
                     mrc_path = os.path.join(job_dir, "postprocess.mrc")
 
-            if not os.path.exists(mrc_path):
-                QMessageBox.warning(self, "Error", f"Could not find Refine3D or PostProcess map for job {job_num}")
-                return
-                
-            box_size = "N/A"
-            try:
-                with mrcfile.open(mrc_path, header_only=True, permissive=True) as mrc:
-                    box_size = str(int(mrc.header.nx))
-            except Exception: pass
+                if not os.path.exists(mrc_path):
+                    QMessageBox.warning(self, "Error", f"Could not find Refine3D or PostProcess map for job {job_num}")
+                    return
+
+                box_size = "N/A"
+                try:
+                    with mrcfile.open(mrc_path, header_only=True, permissive=True) as mrc:
+                        box_size = str(int(mrc.header.nx))
+                except Exception: pass
                 
             if job_type == "Refine3D":
                 self.lbl_header.setText("Refine3D")
@@ -532,7 +567,6 @@ class JobCard(QFrame):
             
         # 3. Process Map
         try:
-            voxel_size_mrc = None
             if mrc_path.lower().endswith('.spi'):
                 with open(mrc_path, 'rb') as f:
                     # Quick standard SPIDER read
@@ -542,11 +576,8 @@ class JobCard(QFrame):
                     filesize = f.tell()
                     f.seek(filesize - (nslice * nrow * nsam * 4))
                     map_data = np.fromfile(f, dtype='<f4').reshape(nslice, nrow, nsam)
-            else:
-                with mrcfile.open(mrc_path, permissive=True) as mrc:
-                    map_data = mrc.data
-                    if mrc.voxel_size.x > 0:
-                        voxel_size_mrc = float(mrc.voxel_size.x)
+            elif map_data is None:
+                map_data, voxel_size_mrc = read_mrc_map(mrc_path)
                 
             if map_data.ndim != 3: 
                 QMessageBox.warning(self, "Error", "Map is not 3D.")
