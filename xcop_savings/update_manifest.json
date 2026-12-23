@@ -31,7 +31,7 @@
       "preserve": [
         "shebang"
       ],
-      "sha256": "20f874070b0d54019e8696be66ac6c20d48d3f750ff13a084f6d7a48f6968816"
+      "sha256": "381befc0c9d9029549cdf97dfbf339ffc2dc4f903ba71f03abf9e28ac5180c64"
     },
     {
       "path": "xcop_savings/AutoJPG/AutoJPG.py",

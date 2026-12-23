@@ -2264,7 +2264,6 @@ class NonRelionAutoApp(BaseAutoApp):
         do_post_hexp = self.rb_post_hexp.isChecked()
 
         twist_h1, rise_h1, twist_h2, rise_h2, twist_avg, rise_avg, pix, diam, z_perc_str = "", "", "", "", "", "", self.get_pixel_size(), "", ""
-        z_perc = 0.0
 
         run_black = self.black_group.isChecked()
         run_red = self.red_group.isChecked()
@@ -2293,6 +2292,10 @@ class NonRelionAutoApp(BaseAutoApp):
             
             diam, z_perc_str = self.tube_diam_entry.text().strip(), self.z_perc_entry.text().strip()
             required_fields.extend([global_twist, global_rise, diam, z_perc_str])
+            try:
+                z_perc = float(z_perc_str) / 100.0
+            except ValueError:
+                return QMessageBox.critical(self, "Error", "Z Percentage must be a valid number.")
             
         if need_h1:
             required_fields.append(h1_path)
@@ -2301,8 +2304,6 @@ class NonRelionAutoApp(BaseAutoApp):
             required_fields.append(h2_path)
         if need_post:
             required_fields.extend([post_path, res_red, red_pdb_raw])
-            try: z_perc = float(z_perc_str) / 100.0
-            except ValueError: return QMessageBox.critical(self, "Error", "Z Percentage must be a valid number.")
 
         if not all(required_fields): return QMessageBox.critical(self, "Error", "Please fill in all required parameters for the selected curves.")
         if run_red:
